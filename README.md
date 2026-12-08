@@ -3,6 +3,8 @@
 A browser tool to manage backups (`.bak`) of the **Luminite Graviton M2** and **M1** MIDI controllers. The model is detected automatically (or pick it in the *Model* menu).
 
 > **M1 support** (firmware 5.2.6) is tested on a real M1: names, messages (PC / CC / Tempo), songs with BPM, setlists, channels, startup preset, header tempo, bulk edit, swapping, copying between backups and Get/Send to device. SysEx slots are untested. Tap Tempo and Expression CC are M2-only.
+
+> **Firmware 5.6.x** (1,200 presets): backups store presets above 120 in extra 120-preset blocks after the standard tables. They appear on the *Presets 121+* tab (rename, messages, move/swap/copy within the tab). Only blocks that exist in the backup are shown, and songs/setlists still reference presets 1-120 only. Tested with firmware 5.6.9 backups from an M1; a restore of an edited extended preset is still to be confirmed on the device.
 Unofficial community project, not affiliated with Luminite.
 
 ## What it does

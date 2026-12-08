@@ -152,6 +152,27 @@ const SECTIONS = {
   sysex:    { label:'SysEx',    off:0x2666, size:79, count:120, nameOff:2, nameLen:14, prefix:'SysEx ',   locked:()=>false },
 };
 const ORDER = ['presets','songs','setlists','sysex'];
+/* Firmware 5.6.3+ appends "PBA1" + 120-preset blocks (presets above 120) after the standard tables; the header keeps the old length. */
+SECTIONS.xpresets = { label:'Presets 121+', off:0, size:81, count:0, nameOff:2, nameLen:14, prefix:'Preset ', locked:()=>false };
+const ORDERX = ORDER.concat(['xpresets']);
+let XNUM = [];
+const slotNo=(sec,i)=>sec==='xpresets'?(XNUM[i]+1):i+1;
+const PSEC=()=>(typeof st!=='undefined'&&st.sec==='xpresets')?'xpresets':'presets';
+function setupExt(d){
+  const S=SECTIONS.xpresets; S.count=0; S.off=0; XNUM=[];
+  const h=parseHeader(d); if(!h.ok||h.size>=d.length||cstr(d,h.size,4)!=='PBA1') return 'none';
+  const off=h.size+6, body=d.length-off-2;
+  if(body<=0||body%(81*120)!==0) return 'bad';
+  const nb=body/(81*120), num=[]; let prevStart=0;
+  for(let b=0;b<nb;b++){
+    const votes=new Map();
+    for(let k=0;k<120;k++){ const n=cstr(d,off+(b*120+k)*81+2,14), m=/^Preset (\d+)$/.exec(n); if(m){ const v=parseInt(m[1],10)-1-k; votes.set(v,(votes.get(v)||0)+1); } }
+    let best=-1,bc=0; for(const [v,c] of votes) if(c>bc){best=v;bc=c;}
+    if(bc<40||best%120!==0||best<120||best+120>1200||best<prevStart+(b?120:0)) return 'bad';
+    prevStart=best; for(let k=0;k<120;k++) num.push(best+k);
+  }
+  S.off=off; S.count=num.length; XNUM=num; return 'ok';
+}
 /* The M1 file has the same record layout as the M2; all tables sit 156 bytes later (bigger header).
    M1 was decoded from two backups (firmware 5.2.6). Song BPM (u32 table at 0xd3d0) and the header tempo
    (0x54) were confirmed by a single-change diff; the startup-preset table (0xd5b0) was confirmed by setting a song's startup preset to None on the unit.
@@ -187,7 +208,11 @@ function nameFieldValid(d,sec,i){
 function sanity(d){
   const h=parseHeader(d), errors=[], warnings=[];
   if(!h.ok){ errors.push('File is too small to be a Graviton backup.'); return {h,errors,warnings}; }
-  if(h.size!==d.length) errors.push(`Header says ${h.size} bytes, file has ${d.length}.`);
+  if(h.size>d.length) errors.push(`Header says ${h.size} bytes, file has only ${d.length} - the file is truncated.`);
+  else if(h.size<d.length){
+    const t=d.length-h.size, tag=cstr(d,h.size,3);
+    if(tag!=='PBA') errors.push(`Header says ${h.size} bytes, file has ${d.length}, and the extra data isn't recognised.`);
+  }
   if(!/^\d+\.\d+\.\d+$/.test(h.version)) errors.push('No firmware version found where expected.');
   else if(h.version!==KNOWN_VERSION) warnings.push(`Backup is firmware ${h.version}; this layout was verified on ${KNOWN_VERSION}. Check results carefully before restoring to the device.`);
   for(const sec of ORDER){ const S=SECTIONS[sec];
@@ -220,9 +245,9 @@ function findTemplate(d,sec){
 function isBlank(d,sec,i,tpl){
   return !!tpl && isDefaultName(sec,getName(d,sec,i)) && bodyKey(getRec(d,sec,i),sec)===Array.from(tpl).join(',');
 }
-function makeBlank(d,sec,i,tpl){ const r=tpl.slice(); putRec(d,sec,i,r); if(sec==='songs') setSongOpt(d,i,{bpm:0,flag:SF_NONE}); setName(d,sec,i,SECTIONS[sec].prefix+(i+1)); }
+function makeBlank(d,sec,i,tpl){ const r=tpl.slice(); putRec(d,sec,i,r); if(sec==='songs') setSongOpt(d,i,{bpm:0,flag:SF_NONE}); setName(d,sec,i,SECTIONS[sec].prefix+slotNo(sec,i)); }
 function renumber(d,sec,lo,hi){
-  for(let i=lo;i<=hi;i++){ const n=getName(d,sec,i); if(isDefaultName(sec,n) && n!==SECTIONS[sec].prefix+(i+1)) setName(d,sec,i,SECTIONS[sec].prefix+(i+1)); }
+  for(let i=lo;i<=hi;i++){ const n=getName(d,sec,i); if(isDefaultName(sec,n) && n!==SECTIONS[sec].prefix+slotNo(sec,i)) setName(d,sec,i,SECTIONS[sec].prefix+slotNo(sec,i)); }
 }
 function locked(sec,i){ return SECTIONS[sec].locked(i); }
 function assertFree(sec,...idx){ for(const i of idx){ if(i<0||i>=SECTIONS[sec].count) throw new Error('Slot out of range'); if(locked(sec,i)) throw new Error('That slot is a protected system slot (Mute / Tuner).'); } }
@@ -251,7 +276,7 @@ function copyRec(d,sec,from,to){ const o=sec==='songs'?getSongOpt(d,from):null; 
 function diff(a,b){
   const out={total:0,bySection:{},outside:0};
   const covered=new Uint8Array(a.length);
-  for(const sec of ORDER){ const S=SECTIONS[sec], ch=[];
+  for(const sec of ORDERX){ const S=SECTIONS[sec], ch=[];
     for(let i=0;i<S.count;i++){ const s=recStart(sec,i); covered.fill(1,s,s+S.size);
       let c=false; for(let k=0;k<S.size;k++) if(a[s+k]!==b[s+k]){c=true;out.total++;} if(c) ch.push(i); }
     out.bySection[sec]=ch; }
@@ -291,13 +316,13 @@ function setSongRefs(d,i,refs,sec='songs'){
   for(let k=0;k<SONG_N;k++){const u=k<refs.length;d[s+k]=u?1:0;d[s+10+k]=u?Math.floor(refs[k]/10):0;d[s+20+k]=u?refs[k]%10:0;}
 }
 const MSG_N=16, MSG_OFF=16, CNT_OFF=80, DEF_MSG=[0xb0,0,0,1];
-function getMsgs(d,i){const s=recStart('presets',i),n=Math.min(d[s+CNT_OFF],MSG_N),o=[];
+function getMsgs(d,i){const s=recStart(PSEC(),i),n=Math.min(d[s+CNT_OFF],MSG_N),o=[];
   for(let k=0;k<n;k++){const a=s+MSG_OFF+k*4;o.push([d[a],d[a+1],d[a+2],d[a+3]]);}return o;}
 function setMsgs(d,i,msgs){
-  if(i<0||i>=SECTIONS.presets.count) throw new Error('Slot out of range');  /* Mute / Tuner (119, 120) have editable messages; their names/slots stay protected */
+  if(i<0||i>=SECTIONS[PSEC()].count) throw new Error('Slot out of range');  /* Mute / Tuner (119, 120) have editable messages; their names/slots stay protected */
   if(msgs.length>MSG_N) throw new Error('A preset holds at most 16 messages.');
   for(const m of msgs) if(m.length!==4||m.some(b=>!(b>=0&&b<=255))) throw new Error('Invalid message bytes.');
-  const s=recStart('presets',i), old=Math.min(d[s+CNT_OFF],MSG_N);
+  const s=recStart(PSEC(),i), old=Math.min(d[s+CNT_OFF],MSG_N);
   for(let k=0;k<Math.max(old,msgs.length);k++) d.set(k<msgs.length?msgs[k]:DEF_MSG, s+MSG_OFF+k*4);
   d[s+CNT_OFF]=msgs.length;
 }
@@ -324,8 +349,8 @@ if(false) module.exports={MODELS,useModel,detectModel,SECTIONS,ORDER,parseHeader
 </script>
 <script>
 const $=s=>document.querySelector(s);
-const TC={presets:'#5b9dff',songs:'#b48cff',setlists:'#4cd38b',sysex:'#ffa24c',channels:'#ff6bb5'};
-const TABS=ORDER.concat(['channels']);
+const TC={xpresets:'#7aa9ff',presets:'#5b9dff',songs:'#b48cff',setlists:'#4cd38b',sysex:'#ffa24c',channels:'#ff6bb5'};
+const TABS=ORDERX.concat(['channels']);
 const st={model:'M2',srcModel:null,orig:null,cur:null,name:'',src:null,srcName:'',undo:[],redo:[],sec:'presets',tpl:{},srcTpl:{},hdr:null,editing:null,issues:null};
 
 /* ---------- helpers ---------- */
@@ -347,8 +372,11 @@ async function loadMain(file){
   if(s.errors.length) return fail(`<ul>${s.errors.map(e=>`<li>${esc(e)}</li>`).join('')}</ul>`);
   st.model=mk;st.orig=d;st.cur=d.slice();st.name=file.name;st.undo=[];st.redo=[];st.hdr=s.h;st.issues=s;
   if(st.src&&st.srcModel!==mk){st.src=null;st.srcName='';st.srcModel=null;st.srcTpl={};toast('The source backup was cleared because it is from a different model.','w');}
-  st.tpl={};for(const k of ORDER)st.tpl[k]=findTemplate(d,k);
+  const xs=setupExt(d); if(st.sec==='xpresets'&&xs!=='ok') st.sec='presets';
+  st.tpl={};for(const k of ORDERX)st.tpl[k]=findTemplate(d,k);
   $('#banner').innerHTML='';s.warnings.forEach(w=>toast(w,'w'));
+  if(xs==='ok') toast(`This backup stores presets above 120 (firmware 5.6.3+). ${SECTIONS.xpresets.count} of them are editable on the “Presets 121+” tab; the others aren't stored in the backup yet.`,'w');
+  else if(xs==='bad') toast('This backup has extended preset data that could not be mapped. It is kept byte-for-byte, but presets above 120 can not be edited here.','w');
   if(!MODELS[mk].full) toast('Graviton M1 support is new and was built from two backups (firmware '+MODELS[mk].ver+'). Names, messages (CC / PC / Tempo), songs with BPM, setlists, SysEx and channels work; Tap Tempo and Expression CC are M2-only. Tested on a real M1 (firmware 5.2.6): names, messages incl. Tempo, songs with BPM, setlists, channels, startup preset, bulk edit, swapping, copying between backups and Get/Send to device. SysEx slots are untested. Keep your original backup.','w');
   {const wl=$('#welcome');if(wl)wl.remove();}$('#nav').hidden=false;$('#bSrc').disabled=false;render();
 }
@@ -380,17 +408,19 @@ function render(){
   $('#chgMeta').textContent=n?`${n} change${n>1?'s':''}`:'no changes';
   {const t=$('#tempo');t.value=st.cur[TEMPO_OFF];t.onchange=()=>{const v=Math.max(20,Math.min(255,parseInt(t.value,10)||st.cur[TEMPO_OFF]));if(v===st.cur[TEMPO_OFF]){t.value=v;return;}edit(x=>{x[TEMPO_OFF]=v;});};}
   $('#bSave').disabled=!n;$('#bSend').disabled=location.protocol==='https:';$('#bDiff').disabled=!n;$('#bUndo').disabled=!st.undo.length;$('#bRedo').disabled=!st.redo.length;
-  $('#tabs').innerHTML=TABS.map(k=>`<button class="tab ${k===st.sec?'on':''}" data-k="${k}" style="--tc:${TC[k]}">${k==='channels'?'Channels':SECTIONS[k].label}${df.bySection[k].length?` <span class="dot" style="display:inline-block"></span>`:''}</button>`).join('');
+  $('#tabs').innerHTML=TABS.filter(k=>k!=='xpresets'||SECTIONS.xpresets.count).map(k=>`<button class="tab ${k===st.sec?'on':''}" data-k="${k}" style="--tc:${TC[k]}">${k==='channels'?'Channels':SECTIONS[k].label}${df.bySection[k].length?` <span class="dot" style="display:inline-block"></span>`:''}</button>`).join('');
   $('#tabs').querySelectorAll('.tab').forEach(b=>b.onclick=()=>{st.sec=b.dataset.k;st.editing=null;render();});
   $('.tools').style.display=st.sec==='channels'?'none':'';
-  $('#bankSel').style.display=$('#bBulk').style.display=$('#bBulkEd').style.display=st.sec==='presets'?'':'none';
+  $('#bankSel').style.display=(st.sec==='presets'||st.sec==='xpresets')?'':'none';$('#bBulk').style.display=$('#bBulkEd').style.display=st.sec==='presets'?'':'none';
+  {const bs=$('#bankSel'),want=st.sec==='xpresets'?'x':'n';if(bs.dataset.m!==want){bs.dataset.m=want;const cur=bs.value;
+    bs.innerHTML='<option value="">All banks</option>'+(want==='x'?[...new Set(XNUM.map(n=>Math.floor(n/10)+1))].map(b=>`<option value="${b}">Bank ${b}</option>`).join(''):Array.from({length:12},(_,i)=>`<option value="${i+1}">Bank ${i+1}</option>`).join(''));bs.value='';}}
   const main=$('#main');
   const keep=st._lastSec===st.sec?[...main.querySelectorAll('.list')].map(l=>l.scrollTop):[],wy=window.scrollY;st._lastSec=st.sec;
   main.innerHTML='';
   const restore=()=>{main.querySelectorAll('.list').forEach((l,i)=>{if(keep[i])l.scrollTop=keep[i];});if(keep.length)window.scrollTo(0,wy);};
   if(st.sec==='channels'){main.appendChild(chanPane());restore();return;}
   main.appendChild(pane('cur',`${SECTIONS[st.sec].label} — ${esc(st.name)}`));
-  if(st.src)main.appendChild(pane('src',`Source — ${esc(st.srcName)} <span class="meta">drag rows into the left list</span>`));
+  if(st.src&&st.sec!=='xpresets')main.appendChild(pane('src',`Source — ${esc(st.srcName)} <span class="meta">drag rows into the left list</span>`));
   restore();
 }
 function pane(which,title){
@@ -403,14 +433,14 @@ function pane(which,title){
     const name=getName(data,st.sec,i),blank=isBlank(data,st.sec,i,tpl),lk=locked(st.sec,i);
     if(st.sec==='presets'&&!p._um)p._um=usageMap(data);
     if(q&&!name.toLowerCase().includes(q))continue;if(hb&&blank&&!lk)continue;
-    if(st.sec==='presets'){const bn=Math.floor(i/10),bk=$('#bankSel').value;if(bk&&String(bn+1)!==bk)continue;
+    if(st.sec==='presets'||st.sec==='xpresets'){const bn=Math.floor((slotNo(st.sec,i)-1)/10),bk=$('#bankSel').value;if(bk&&String(bn+1)!==bk)continue;
       if(bn!==p._lb){p._lb=bn;const hd=document.createElement('div');hd.className='bankhd';hd.textContent='Bank '+(bn+1)+' · presets '+(bn*10+1)+'–'+(bn*10+10);list.appendChild(hd);}}
-    const gcls=st.sec==='presets'?' gp':(st.sec==='songs'||st.sec==='setlists')?' gs':'';
+    const gcls=(st.sec==='presets'||st.sec==='xpresets')?' gp':(st.sec==='songs'||st.sec==='setlists')?' gs':'';
     const r=document.createElement('div');r.className='row'+(blank?' blank':'')+(lk?' lock':'')+gcls;
     r.draggable=!lk&&!(st.editing&&!isSrc&&st.editing===i);r.dataset.i=i;
     const editing=!isSrc&&st.editing===i;
-    r.innerHTML=`<span class="grip">${lk?'🔒':'⋮⋮'}</span><span class="no">${i+1}</span>`+
-      (editing?`<input class="ed" maxlength="${S.nameLen-1}" value="${esc(name)}">`:`<span class="nm" title="${isSrc?'':'Click to rename'}">${esc(name)||'<i>(unnamed)</i>'}</span>`)+(st.sec==='presets'?((!blank&&usageTag(data,i,p._um))||'<span class="use"></span>'):'')+
+    r.innerHTML=`<span class="grip">${lk?'🔒':'⋮⋮'}</span><span class="no">${slotNo(st.sec,i)}</span>`+
+      (editing?`<input class="ed" maxlength="${S.nameLen-1}" value="${esc(name)}">`:`<span class="nm" title="${isSrc?'':'Click to rename'}">${esc(name)||'<i>(unnamed)</i>'}</span>`)+(st.sec==='presets'?((!blank&&usageTag(data,i,p._um))||'<span class="use"></span>'):st.sec==='xpresets'?'<span class="use"></span>':'')+
       (()=>{const mt=msgTag(data,i,blank,lk,isSrc),dot=chg&&chg.has(i)?'<span class="dot" title="Changed from the file you opened"></span>':'',bl=blank?'<span class="tag">blank</span>':'';
         return gcls?mt[0]+`<span class="xt">${bl}${mt[1]}${dot}</span>`:bl+dot;})()+
       `<span class="acts">${isSrc&&st.sec==='songs'&&getSongRefs(data,i,'songs').length?'<button data-a="isong" title="Copy this song and its presets into the main file">import…</button>':''}${isSrc?'<button data-a="hex" title="View raw bytes">hex</button>':
@@ -450,10 +480,10 @@ function rowAction(a,which,i){
   if(a==='hex'){const rec=getRec(data,sec,i),lines=[];
     for(let k=0;k<rec.length;k+=16){const sl=Array.from(rec.slice(k,k+16));
       lines.push(String(k).padStart(3,'0')+'  '+sl.map((b,j)=>{const x=b.toString(16).padStart(2,'0'),inName=k+j>=S.nameOff&&k+j<S.nameOff+S.nameLen;return inName?`<b>${x}</b>`:x;}).join(' ')+'  '+sl.map(b=>b>=32&&b<127?esc(String.fromCharCode(b)):'.').join(''));}
-    dlg(`<h3>${S.label} ${i+1}: ${esc(getName(data,sec,i))}</h3><div class="hexv">${lines.join('\n')}</div><p class="meta">${rec.length} bytes. Name field highlighted. The librarian never edits anything outside the name.</p>`,[['Close']]);}
+    dlg(`<h3>${S.label} ${slotNo(sec,i)}: ${esc(getName(data,sec,i))}</h3><div class="hexv">${lines.join('\n')}</div><p class="meta">${rec.length} bytes. Name field highlighted. The librarian never edits anything outside the name.</p>`,[['Close']]);}
   if(a==='exp'){const rec=getRec(data,sec,i);download(`${sec}-${i+1}-${getName(data,sec,i).replace(/\W+/g,'_')}.json`,JSON.stringify({tool:'m2-librarian',v:1,section:sec,firmware:st.hdr.version,items:[{name:getName(data,sec,i),hex:toHex(rec)}]},null,1),'application/json');}
-  if(a==='copy'){dlg(`<h3>Copy ${S.label.toLowerCase()} ${i+1} “${esc(getName(data,sec,i))}” to…</h3><label>Slot number (1–${S.count}${sec==='presets'?', 1–118':''}) <input id="tgt" type="number" min="1" max="${S.count}" value="${Math.min(i+2,S.count)}"></label><p class="meta">The target slot is overwritten.</p>`,
-    [['Cancel'],['Copy',d=>{const t=parseInt(d.querySelector('#tgt').value,10)-1;editW(x=>copyRec(x,sec,i,t));},true]]);}
+  if(a==='copy'){dlg(`<h3>Copy ${S.label.toLowerCase()} ${slotNo(sec,i)} “${esc(getName(data,sec,i))}” to…</h3><label>${sec==='xpresets'?'Preset number (must be one of the stored presets)':`Slot number (1–${S.count}${sec==='presets'?', 1–118':''})`} <input id="tgt" type="number" min="1" max="${sec==='xpresets'?1200:S.count}" value="${sec==='xpresets'?Math.min(slotNo(sec,i)+1,1200):Math.min(i+2,S.count)}"></label><p class="meta">The target slot is overwritten.</p>`,
+    [['Cancel'],['Copy',d=>{let t=parseInt(d.querySelector('#tgt').value,10)-1;if(sec==='xpresets'){t=XNUM.indexOf(t);if(t<0){toast('That preset is not stored in this backup.','e');return false;}}editW(x=>copyRec(x,sec,i,t));},true]]);}
 }
 
 /* ---------- reference warnings & song import ---------- */
@@ -601,7 +631,7 @@ function openSong(which,i){
 }
 function msgTag(data,i,blank,lk,isSrc){
   if(st.sec==='songs'||st.sec==='setlists')return songTag(data,i,lk,isSrc);
-  if(st.sec!=='presets')return ['',''];
+  if(st.sec!=='presets'&&st.sec!=='xpresets')return ['',''];
   const ms=getMsgs(data,i),n=ms.length,u=ms.filter(m=>msgKind(m)==='RAW').length,ro=isSrc;
   const C={CC:'var(--cc)',PC:'var(--pc)',TAP:'#4cd38b',TMP:'#4cd38b',EXP:'#b48cff',RAW:'var(--raw)'};
   const label=ro?(n?`View messages · ${n}`:'No messages'):(n?`Messages · ${n}`:'+ Add messages');
@@ -630,7 +660,7 @@ function presetUsage(d,i){
   return u.length>4?u.slice(0,4).join(', ')+` and ${u.length-4} more`:u.join(', ');
 }
 function openMsgs(which,i){
-  let data=which==='src'?st.src:st.cur, pickCh=null; const ro=which==='src',sysSlot=locked('presets',i);
+  let data=which==='src'?st.src:st.cur, pickCh=null; const ro=which==='src',SEC=PSEC(),sysSlot=locked(SEC,i);
   const work=getMsgs(data,i).map(m=>m.slice());
   const hx=b=>b.toString(16).padStart(2,'0');
   const num=(v,lo,hi)=>{v=parseInt(v,10);return isNaN(v)?lo:Math.max(lo,Math.min(hi,v));};
@@ -640,8 +670,8 @@ function openMsgs(which,i){
     if(JSON.stringify(getMsgs(st.cur,i))===JSON.stringify(work))return;
     edit(x=>setMsgs(x,i,work));};
   const buttons=ro?[['Close']]:[['Cancel'],['Apply',applyFn,true]];
-  const pi=i-1, hasPrev=pi>=0, ni=i+1, hasNext=ni<SECTIONS.presets.count;
-  const d=dlg(`<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px"><h3 style="margin:0">Preset ${i+1}: ${esc(getName(data,'presets',i))} – Messages <span class="meta" style="font-weight:400">(${esc(presetUsage(data,i))})</span></h3>
+  const pi=i-1, hasPrev=pi>=0, ni=i+1, hasNext=ni<SECTIONS[SEC].count;
+  const d=dlg(`<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px"><h3 style="margin:0">Preset ${slotNo(SEC,i)}: ${esc(getName(data,SEC,i))} – Messages <span class="meta" style="font-weight:400">(${SEC==='xpresets'?'extended preset':esc(presetUsage(data,i))})</span></h3>
     <span style="display:flex;gap:6px;flex:none"><button id="mprev" title="Open the previous preset${ro?'':' (changes made in this dialog are discarded)'}"${hasPrev?'':' disabled'}>‹ Previous</button><button id="mnext" title="Open the next preset${ro?'':' (changes made in this dialog are discarded)'}"${hasNext?'':' disabled'}>Next ›</button>${ro?'':`<button id="msnext" class="pri" title="Apply the changes, then open the next preset"${hasNext?'':' disabled'}>Save and Load Next ›</button>`}</span></div>
     <div id="mtiles" class="tiles"></div><div id="cpick"></div>
     <div class="meta"><span style="color:var(--cc)">● CC</span> &nbsp;<span style="color:var(--pc)">● PC</span> &nbsp;<span style="color:#4cd38b">● Tap Tempo</span> &nbsp;<span style="color:#b48cff">● Expression CC</span> &nbsp;${MODEL==='M1'?'<span style="color:#4cd38b">● Tempo</span> &nbsp;':''}<span style="color:var(--raw)">● Other (not identified)</span> &nbsp;·&nbsp; ${work.length} of ${MSG_N} used${ro?(which==='src'?' · source backup (read only)':' · protected system slot (read only)'):''}</div>
@@ -742,8 +772,8 @@ async function importFile(file,startSlot){
 /* ---------- save & changes ---------- */
 function showChanges(){
   const df=diff(st.orig,st.cur);let h='<h3>Changes since you opened the file</h3>';
-  for(const k of ORDER){const l=df.bySection[k];if(!l.length)continue;
-    h+=`<p><b>${SECTIONS[k].label}</b> (${l.length})<br>`+l.slice(0,40).map(i=>`${i+1}: ${esc(getName(st.orig,k,i))} → ${esc(getName(st.cur,k,i))}`).join('<br>')+(l.length>40?`<br>…and ${l.length-40} more`:'')+'</p>';}
+  for(const k of ORDERX){const l=df.bySection[k];if(!l.length)continue;
+    h+=`<p><b>${SECTIONS[k].label}</b> (${l.length})<br>`+l.slice(0,40).map(i=>`${slotNo(k,i)}: ${esc(getName(st.orig,k,i))} → ${esc(getName(st.cur,k,i))}`).join('<br>')+(l.length>40?`<br>…and ${l.length-40} more`:'')+'</p>';}
   {const l=df.bySection.channels;if(l.length)h+=`<p><b>Channels</b> (${l.length})<br>`+l.map(i=>`${i+2}: ${esc(chanName(st.orig,i))} (colour ${st.orig[CH_OFF+i*CH_STRIDE+CH_COL]+1}) → ${esc(chanName(st.cur,i))} (colour ${st.cur[CH_OFF+i*CH_STRIDE+CH_COL]+1})`).join('<br>')+'</p>';}
   if(df.tempo)h+=`<p><b>Tempo</b><br>${st.orig[TEMPO_OFF]} BPM → ${st.cur[TEMPO_OFF]} BPM</p>`;
   h+=`<p class="meta">Bytes changed outside the slots listed above: <b style="color:${df.outside?'var(--bad)':'var(--ok)'}">${df.outside}</b>. All other data (global settings, expression, MIDI channels, labels, colors) is identical to the original.</p>`;
