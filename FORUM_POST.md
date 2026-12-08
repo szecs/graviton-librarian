@@ -10,6 +10,6 @@ I built a small tool for organising Luminite Graviton backups (.bak), for both t
 
 Tested on a real M1 (firmware 5.2.6) and a real M2 (firmware 5.4.0). SysEx slots are untested. Keep your original backup and try changes on a spare slot first.
 
-Link: <URL>
+Link: https://szecs.github.io/graviton-librarian/
 
 Feedback and bug reports welcome, especially from other firmware versions.
