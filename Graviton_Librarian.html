@@ -161,6 +161,7 @@ const PSEC=()=>(typeof st!=='undefined'&&st.sec==='xpresets')?'xpresets':'preset
 function setupExt(d){
   const S=SECTIONS.xpresets; S.count=0; S.off=0; XNUM=[];
   const h=parseHeader(d); if(!h.ok||h.size>=d.length||cstr(d,h.size,4)!=='PBA1') return 'none';
+  if(/^Song 1\d\d$/.test(cstr(d,h.size+28,8))) return 'xsongs';
   const off=h.size+6, body=d.length-off-2;
   if(body<=0||body%(81*120)!==0) return 'bad';
   const nb=body/(81*120), num=[]; let prevStart=0;
@@ -376,6 +377,7 @@ async function loadMain(file){
   st.tpl={};for(const k of ORDERX)st.tpl[k]=findTemplate(d,k);
   $('#banner').innerHTML='';s.warnings.forEach(w=>toast(w,'w'));
   if(xs==='ok') toast(`This backup stores presets above 120 (firmware 5.6.3+). ${SECTIONS.xpresets.count} of them are editable on the “Presets 121+” tab; the others aren't stored in the backup yet.`,'w');
+  else if(xs==='xsongs') toast('This backup (firmware 5.7+) stores extra songs 121–240 after the main data. They are kept byte-for-byte; only songs 1–120 are editable here.','w');
   else if(xs==='bad') toast('This backup has extended preset data that could not be mapped. It is kept byte-for-byte, but presets above 120 can not be edited here.','w');
   if(!MODELS[mk].full) toast('Graviton M1 support is new and was built from two backups (firmware '+MODELS[mk].ver+'). Names, messages (CC / PC / Tempo), songs with BPM, setlists, SysEx and channels work; Tap Tempo and Expression CC are M2-only. Tested on a real M1 (firmware 5.2.6): names, messages incl. Tempo, songs with BPM, setlists, channels, startup preset, bulk edit, swapping, copying between backups and Get/Send to device. SysEx slots are untested. Keep your original backup.','w');
   {const wl=$('#welcome');if(wl)wl.remove();}$('#nav').hidden=false;$('#bSrc').disabled=false;render();
