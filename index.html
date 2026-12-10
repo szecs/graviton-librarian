@@ -206,13 +206,19 @@ function nameFieldValid(d,sec,i){
     if(nul){ if(b!==0) return false; } else if(b===0) nul=true; else if(b<32||b>126) return false; }
   return true;
 }
+/* Firmware 5.7.2+: the backup ends with 'GCK1' + a 32-bit FNV-1a checksum (little-endian) of the bytes from 0x0e (after the name) up to the header size. */
+function fnv32(d,a,b){let h=0x811c9dc5;for(let i=a;i<b;i++){h^=d[i];h=Math.imul(h,0x01000193)>>>0;}return h>>>0;}
+function gckState(d){const h=parseHeader(d);if(!h.ok||d.length!==h.size+8||cstr(d,h.size,4)!=='GCK1')return null;
+  const stored=(d[h.size+4]|d[h.size+5]<<8|d[h.size+6]<<16|d[h.size+7]<<24)>>>0;return {pos:h.size,ok:stored===fnv32(d,14,h.size)};}
+function finalizeBak(d){const g=gckState(d);if(!g)return d;const v=fnv32(d,14,g.pos);d[g.pos+4]=v&255;d[g.pos+5]=v>>>8&255;d[g.pos+6]=v>>>16&255;d[g.pos+7]=v>>>24&255;return d;}
 function sanity(d){
   const h=parseHeader(d), errors=[], warnings=[];
   if(!h.ok){ errors.push('File is too small to be a Graviton backup.'); return {h,errors,warnings}; }
   if(h.size>d.length) errors.push(`Header says ${h.size} bytes, file has only ${d.length} - the file is truncated.`);
   else if(h.size<d.length){
     const t=d.length-h.size, tag=cstr(d,h.size,3);
-    if(tag!=='PBA') errors.push(`Header says ${h.size} bytes, file has ${d.length}, and the extra data isn't recognised.`);
+    if(tag==='GCK'){ if(t!==8) errors.push(`Header says ${h.size} bytes, file has ${d.length}; the checksum block after the data should be 8 bytes.`); else { const g=gckState(d); if(g&&!g.ok) warnings.push('The checksum at the end of this backup does not match its data. The file may be damaged; the unit would probably refuse it.'); } }
+    else if(tag!=='PBA') errors.push(`Header says ${h.size} bytes, file has ${d.length}, and the extra data isn't recognised.`);
   }
   if(!/^\d+\.\d+\.\d+$/.test(h.version)) errors.push('No firmware version found where expected.');
   else if(h.version!==KNOWN_VERSION) warnings.push(`Backup is firmware ${h.version}; this layout was verified on ${KNOWN_VERSION}. Check results carefully before restoring to the device.`);
@@ -290,6 +296,7 @@ function diff(a,b){
   out.bySection.channels=[];
   for(let i=0;i<CH_N;i++){ const s=CH_OFF+i*CH_STRIDE; covered.fill(1,s+CH_NAME,s+CH_COL+1);
     let c=false; for(let k=CH_NAME;k<=CH_COL;k++) if(a[s+k]!==b[s+k]){c=true;out.total++;} if(c) out.bySection.channels.push(i); }
+  { const g=gckState(a); if(g) covered.fill(1,g.pos+4,g.pos+8); }
   for(let k=0;k<a.length;k++) if(!covered[k]&&a[k]!==b[k]) out.outside++;
   return out;
 }
@@ -787,7 +794,7 @@ function save(){
   const base=st.name.replace(/\.bak$/i,'')+'_edited';
   dlg(`<h3>Save backup as…</h3><label class="meta">File name<br><input id="sfn" value="${esc(base)}" style="width:68%"> <b>.bak</b></label><p class="meta">The file you opened stays untouched. Keep file names short: older firmware crashed on long backup names.</p>`,
     [['Cancel'],['Save',dd=>{let n=dd.querySelector('#sfn').value.trim().replace(/[\\/:*?"<>|]+/g,'_').replace(/\.bak$/i,'');if(!n)n=base;
-      download(n+'.bak',st.cur);toast('Saved as '+n+'.bak – the original file is untouched.','w');},true]]);
+      download(n+'.bak',finalizeBak(st.cur.slice()));toast('Saved as '+n+'.bak – the original file is untouched.','w');},true]]);
 }
 function getDevice(){
   if(location.protocol==='https:'){toast('Browsers block https pages from reaching the unit (http). Open Graviton_Librarian.html as a local file instead.','e');return;}
@@ -809,7 +816,7 @@ function sendDevice(){
         if(sv){const m=/^(.*?)(\d+)$/.exec(curName);if(!m){toast('Backup name has no trailing number to change.','e');return;}
           const nn=(m[1]+parseInt(sv,10)).slice(0,13);out=st.cur.slice();out.fill(0,0,14);for(let i=0;i<nn.length;i++)out[i]=nn.charCodeAt(i);}
         const fm=document.createElement('form');fm.method='POST';fm.action='http://graviton.local/upload';fm.enctype='multipart/form-data';fm.target='_blank';fm.style.display='none';
-        const fi=document.createElement('input');fi.type='file';fi.name='data';const dt=new DataTransfer();dt.items.add(new File([out],nm,{type:'application/octet-stream'}));fi.files=dt.files;
+        const fi=document.createElement('input');fi.type='file';fi.name='data';const dt=new DataTransfer();dt.items.add(new File([finalizeBak(out.slice())],nm,{type:'application/octet-stream'}));fi.files=dt.files;
         const hi=document.createElement('input');hi.type='hidden';hi.name='upload';hi.value='Import';
         fm.append(fi,hi);document.body.appendChild(fm);fm.submit();setTimeout(()=>fm.remove(),2000);
         toast('Sent. The unit\'s reply (“imported!”) opens in a new tab. If nothing opened, allow pop-ups for this page.','w');
