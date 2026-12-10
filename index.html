@@ -667,7 +667,7 @@ function openMsgs(which,i){
   const hx=b=>b.toString(16).padStart(2,'0');
   const num=(v,lo,hi)=>{v=parseInt(v,10);return isNaN(v)?lo:Math.max(lo,Math.min(hi,v));};
   const applyFn=dd=>{
-    const bad=work.findIndex(m=>{const k=msgKind(m);return ((k==='CC'||k==='PC'||k==='EXP')&&(m[1]>127||m[2]>127))||(hasCh(k)&&(m[3]<1||m[3]>16));});
+    const bad=work.findIndex(m=>{const k=msgKind(m);return ((k==='CC'&&m[2]>127)||((k==='PC'||k==='EXP')&&(m[1]>127||m[2]>127)))||(hasCh(k)&&(m[3]<1||m[3]>16));});
     if(bad>=0){dd.querySelector('#merr').textContent=`Message ${bad+1}: CC/PC values must be 0–127 and the MIDI channel 1–16.`;return false;}
     if(JSON.stringify(getMsgs(st.cur,i))===JSON.stringify(work))return;
     edit(x=>setMsgs(x,i,work));};
@@ -689,7 +689,7 @@ function openMsgs(which,i){
     work.forEach(m=>{const k=msgKind(m),c=hasCh(k)?chanInfo(data,m[3]):null,t=document.createElement('div');t.className='tile';
       if(c&&c.color)t.style.background=c.color;
       const l1=k==='TAP'?'Tap Tempo':k==='TMP'?'Tempo':k==='RAW'?'Other':c.name;
-      const l2=k==='TMP'?`${m[2]} BPM`:k==='TAP'?(m[1]&0x80?'disabled':''):k==='CC'?`CC ${m[1]}`:k==='PC'?`PC ${m[1]}`:k==='EXP'?`Expression CC ${m[1]}`:k==='RAW'?m.map(hx).join(' '):'';
+      const l2=k==='TMP'?`${m[2]} BPM`:k==='TAP'?(m[1]&0x80?'disabled':''):k==='CC'?`CC ${m[1]&127}${m[1]&128?' · slider':''}`:k==='PC'?`PC ${m[1]}`:k==='EXP'?`Expression CC ${m[1]}`:k==='RAW'?m.map(hx).join(' '):'';
       t.innerHTML=`<b>${esc(l1)}</b>${l2?`<span>${esc(l2)}</span>`:''}`;
       if(c&&!ro&&m[3]>=1&&m[3]<=16){t.style.cursor='pointer';t.title='Click to change this channel’s colour';t.onclick=()=>{pickCh=m[3];draw();};}
       T.appendChild(t);});
@@ -704,7 +704,7 @@ function openMsgs(which,i){
           if(n!==ci.colorIdx)edit(x=>setChan(x,ch-2,null,n-1));
           data=st.cur;draw();});}}
     const L=d.querySelector('#mlist');
-    L.innerHTML='<div class="mrow mh"><span>#</span><span>Type</span><span>MIDI channel</span><span>Number</span><span>Value</span><span>Raw bytes (hex)</span><span></span></div>';
+    L.innerHTML='<div class="mrow mh"><span>#</span><span>Type</span><span>MIDI channel</span><span>Number</span><span>Value</span><span></span><span></span></div>';
     work.forEach((m,k)=>{
       const kind=msgKind(m),r=document.createElement('div');r.className='mrow k-'+kind.toLowerCase();
       const dis=ro?' disabled':'', lim=(kind==='CC'||kind==='PC'||kind==='EXP')?127:255;
@@ -719,9 +719,9 @@ function openMsgs(which,i){
       r.innerHTML=`<span class="meta">${k+1}</span>
         <select data-f="t"${dis}><option value="CC"${kind==='CC'?' selected':''}>CC</option><option value="PC"${kind==='PC'?' selected':''}>PC</option>${MODELS[MODEL].full||kind==='TAP'||kind==='EXP'?`<option value="TAP"${kind==='TAP'?' selected':''}>Tap Tempo</option><option value="EXP"${kind==='EXP'?' selected':''}>Expression CC</option>`:''}${MODEL==='M1'?`<option value="TMP"${kind==='TMP'?' selected':''}>Tempo</option>`:''}${kind==='RAW'?'<option value="RAW" selected>Other</option>':''}</select>
         ${chCell}
-        <input data-f="n" type="number" min="0" max="${kind==='TAP'?127:kind==='TMP'?255:lim}" value="${kind==='TAP'?m[1]&0x7f:kind==='TMP'?m[2]:m[1]}" title="${tN}"${dis||(kind==='RAW'?' disabled':'')}>
+        <input data-f="n" type="number" min="0" max="${kind==='TAP'?127:kind==='TMP'?255:lim}" value="${kind==='TAP'||kind==='CC'?m[1]&0x7f:kind==='TMP'?m[2]:m[1]}" title="${tN}"${dis||(kind==='RAW'?' disabled':'')}>
         ${kind==='TMP'?'<span class="meta">BPM</span>':kind==='TAP'?`<label class="meta" style="display:flex;gap:6px;align-items:center" title="Unchecked = this Tap Tempo button is disabled on the unit (bit 7 of the first data byte)"><input data-f="en" type="checkbox"${m[1]&0x80?'':' checked'}${dis}> Enabled</label>`:`<input data-f="v" type="number" min="0" max="${lim}" value="${m[2]}" title="${tV}"${dis||(kind==='RAW'||kind==='PC'?' disabled':'')}>`}
-        <input data-f="h" value="${m.map(hx).join(' ')}"${dis} style="font-family:ui-monospace,Menlo,Consolas,monospace">
+        ${kind==='RAW'?`<input data-f="h" value="${m.map(hx).join(' ')}"${dis} style="font-family:ui-monospace,Menlo,Consolas,monospace" title="Raw bytes (hex) of this unrecognised message">`:kind==='CC'?`<label class="meta" style="display:flex;gap:6px;align-items:center" title="Shown as a slider on the unit, a help to set the value on the device. The Value field is the slider position."><input data-f="sl" type="checkbox"${m[1]&0x80?' checked':''}${dis}> Slider on the unit</label>`:'<span></span>'}
         <span class="acts" style="opacity:1">${ro?'':`<button data-a="up" title="Move up"${k?'':' disabled'}>↑</button><button data-a="dn" title="Move down"${k<work.length-1?'':' disabled'}>↓</button><button data-a="dup" title="Duplicate"${work.length<MSG_N?'':' disabled'}>⧉</button><button data-a="rm" title="Delete message">✕</button>`}</span>`;
       const swEl=r.querySelector('.sw[data-ch]');if(swEl&&!ro)swEl.onclick=()=>{pickCh=m[3];draw();};
       r.querySelectorAll('[data-f]').forEach(inp=>inp.onchange=()=>{
@@ -733,7 +733,8 @@ function openMsgs(which,i){
           else if(t==='TMP'){m[0]=0xf8;m[1]=0;m[2]=Math.max(20,Math.min(255,st.cur[TEMPO_OFF]||120));m[3]=1;}
           else if(t==='EXP'){m[0]=0x0d;m[1]=0x32;m[2]=0x0f;m[3]=ch;}}
         else if(f==='c')m[3]=num(inp.value,1,16);
-        else if(f==='n'){if(kind==='TMP')m[2]=num(inp.value,0,255);else m[1]=kind==='TAP'?((m[1]&0x80)|num(inp.value,0,127)):num(inp.value,0,lim);}
+        else if(f==='n'){if(kind==='TMP')m[2]=num(inp.value,0,255);else m[1]=(kind==='TAP'||kind==='CC')?((m[1]&0x80)|num(inp.value,0,127)):num(inp.value,0,lim);}
+        else if(f==='sl')m[1]=inp.checked?(m[1]|0x80):(m[1]&0x7f);
         else if(f==='en')m[1]=inp.checked?(m[1]&0x7f):(m[1]|0x80);
         else if(f==='v')m[2]=num(inp.value,0,lim);
         else if(f==='h'){const x=inp.value.replace(/[^0-9a-f]/gi,'');
